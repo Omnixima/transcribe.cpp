@@ -712,8 +712,12 @@ static std::array<int, 4> pre_encode_stage_lengths(const ParakeetHParams & hp, i
     const bool         causal = (hp.enc_att_context_style == ParakeetHParams::AttContextStyle::ChunkedLimited);
     std::array<int, 4> len{};
     len[0] = hp.kestrel_length_masking ? n_samples / hp.fe_hop_length : mel_frames;
+    // striding (4x) has two stride-2 stages; carry the last one through so
+    // len[3] is always the encoder length.
     for (int d = 1; d < 4; ++d) {
-        len[static_cast<size_t>(d)] = pre_encode_time_out(len[static_cast<size_t>(d - 1)], causal);
+        len[static_cast<size_t>(d)] = d <= hp.enc_pre_encode_stages() ?
+                                          pre_encode_time_out(len[static_cast<size_t>(d - 1)], causal) :
+                                          len[static_cast<size_t>(d - 1)];
     }
     return len;
 }

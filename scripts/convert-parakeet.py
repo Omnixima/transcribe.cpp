@@ -305,6 +305,36 @@ VARIANT_PROFILES: dict[str, dict] = {
         "license_name": "Creative Commons Attribution 4.0",
         "license_link": "https://creativecommons.org/licenses/by/4.0/",
     },
+    # Bengali FastConformer CTC 116M (kazalbrur/Bangla-asr-fastconformer-116m-dialects).
+    "bangla-fastconformer-ctc-116m": {
+        "variant": "ctc-116m-bn",
+        "display_name": "Bangla FastConformer CTC 116M",
+        "version": "v1",
+        "size_label": "116M",
+        "basename": "parakeet-ctc",
+        "head_kind": "ctc",
+        "expected_vocab_size": 1024,
+        "languages": ["bn"],
+        "lang_detect": False,
+        "license": "apache-2.0",
+        "license_name": "Apache License 2.0",
+        "license_link": "https://www.apache.org/licenses/LICENSE-2.0",
+    },
+    # Bengali Conformer CTC 120M, striding 4x stem (kazalbrur/bangla-asr-conformer-120m-dialects).
+    "bangla-conformer-ctc-120m": {
+        "variant": "conformer-ctc-120m-bn",
+        "display_name": "Bangla Conformer CTC 120M (Bhatiyali)",
+        "version": "v1",
+        "size_label": "120M",
+        "basename": "parakeet-ctc",
+        "head_kind": "ctc",
+        "expected_vocab_size": 128,
+        "languages": ["bn"],
+        "lang_detect": False,
+        "license": "apache-2.0",
+        "license_name": "Apache License 2.0",
+        "license_link": "https://www.apache.org/licenses/LICENSE-2.0",
+    },
     # 1.1B English CTC.
     "parakeet-ctc-1.1b": {
         "variant": "ctc-1.1b",
@@ -1153,6 +1183,9 @@ def read_hparams(config: dict) -> dict:
         "enc_conv_kernel":          int(enc["conv_kernel_size"]),
         "enc_subsampling_factor":   int(enc["subsampling_factor"]),
         "enc_subsampling_channels": int(enc["subsampling_conv_channels"]),
+        # NeMo ConvSubsampling kind: dw_striding (FastConformer, 8x) or
+        # striding (plain Conformer: two full 3x3 stride-2 convs, 4x).
+        "enc_pre_encode_striding":  _pre_encode_striding(enc),
         "enc_pos_emb_max_len":      int(enc["pos_emb_max_len"]),
         # xscaling: NeMo's RelPositionalEncoding multiplies x by
         # sqrt(d_model) before generating pos_emb when this flag is
@@ -1469,6 +1502,22 @@ ENCODER_BLOCK_BIAS_TABLE: list[tuple[str, str]] = [
     ("feed_forward2.linear1.bias",   "ff2.linear1.bias"),
     ("feed_forward2.linear2.bias",   "ff2.linear2.bias"),
 ]
+
+
+def _pre_encode_striding(enc) -> bool:
+    kind = str(enc.get("subsampling", "dw_striding"))
+    if kind == "dw_striding":
+        return False
+    if kind == "striding" and int(enc["subsampling_factor"]) == 4:
+        return True
+    raise ValueError(f"unsupported subsampling={kind!r} factor={enc['subsampling_factor']}")
+
+
+def pre_encode_table(hp) -> list[tuple[str, str]]:
+    if hp.get("enc_pre_encode_striding"):
+        keep = (".conv.0.", ".conv.2.", ".out.")
+        return [t for t in PRE_ENCODE_TABLE if any(k in t[0] for k in keep)]
+    return PRE_ENCODE_TABLE
 
 
 PRE_ENCODE_TABLE: list[tuple[str, str]] = [
@@ -1857,6 +1906,8 @@ def convert(model_spec: str, out_path: Path, repo_id: str | None = None,
     writer.add_uint32("stt.parakeet.encoder.conv_kernel",          hp["enc_conv_kernel"])
     writer.add_uint32("stt.parakeet.encoder.subsampling_factor",   hp["enc_subsampling_factor"])
     writer.add_uint32("stt.parakeet.encoder.subsampling_channels", hp["enc_subsampling_channels"])
+    if hp.get("enc_pre_encode_striding"):
+        writer.add_int32("stt.parakeet.encoder.pre_encode_striding", 1)
     writer.add_uint32("stt.parakeet.encoder.pos_emb_max_len",      hp["enc_pos_emb_max_len"])
     writer.add_bool  ("stt.parakeet.encoder.use_bias",             hp["enc_use_bias"])
     writer.add_bool  ("stt.parakeet.encoder.xscaling",             hp["enc_xscaling"])
@@ -2093,7 +2144,7 @@ def convert(model_spec: str, out_path: Path, repo_id: str | None = None,
         n_added += 1
 
     # pre_encode
-    for nemo_name, gguf_name in PRE_ENCODE_TABLE:
+    for nemo_name, gguf_name in pre_encode_table(hp):
         add(nemo_name, gguf_name)
 
     # encoder layers
@@ -2191,7 +2242,7 @@ def convert(model_spec: str, out_path: Path, repo_id: str | None = None,
         spk_tensors = 0
     vad_tensors = len(VAD_HEAD_TABLE) if has_vad_head else 0
     expected = (
-        len(PRE_ENCODE_TABLE)
+        len(pre_encode_table(hp))
         + hp["enc_n_layers"] * per_layer_tensors
         + head_tensors
         + prompt_tensors

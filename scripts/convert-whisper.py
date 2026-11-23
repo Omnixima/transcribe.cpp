@@ -466,6 +466,7 @@ VARIANT_DISPLAY_NAMES: dict[str, str] = {
     "whisper-large-v3":       "Whisper Large v3",
     "whisper-large-v3-turbo": "Whisper Large v3 Turbo",
     "breeze-asr-25":          "Breeze-ASR-25",
+    "tugstugi_bengaliai-asr_whisper-medium": "BengaliAI Whisper Medium (Bengali)",
 }
 
 # (spdx, name, link) for general.license{,.name,.link}. OpenAI's HF repos are

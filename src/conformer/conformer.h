@@ -40,6 +40,9 @@ struct PreEncodeView {
     ggml_tensor * conv5_b = nullptr;
     ggml_tensor * conv6_w = nullptr;  // pointwise
     ggml_tensor * conv6_b = nullptr;
+    // NeMo subsampling="striding": conv2_w is a full [3, 3, C, C] conv and
+    // the stack stops after it (4x); conv3/5/6 are unused.
+    bool          striding = false;
     // Final projection from [channels * (num_mels / subsampling)] to d_model.
     ggml_tensor * out_w   = nullptr;  // [pre_encode_in, d_model]
     ggml_tensor * out_b   = nullptr;  // [d_model]

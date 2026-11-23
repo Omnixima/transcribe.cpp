@@ -1244,90 +1244,108 @@ ggml_tensor * build_pre_encode(ggml_context *        ctx,
     x = apply_valid_mask(x, valid_masks ? &valid_masks->mask_s1 : nullptr, "pre_encode.valid_mask.s1");
     x = zero_causal_tail(x);
 
-    // conv2 (depthwise: channels -> channels, groups=channels, k=3 s=2).
-    // im2col path (conv_2d_dw_f32) when direct_dw_in_pre_encode is false.
-    if (policy.direct_dw_in_pre_encode) {
-        x = ggml_conv_2d_dw_direct(ctx, dw_kernel_for_direct(ctx, pe.conv2_w), x,
-                                   /*s0=*/2, /*s1=*/2,
-                                   /*p0=*/pe_p_op, /*p1=*/pe_p_op,
-                                   /*d0=*/1, /*d1=*/1);
-    } else {
-        x = conv_2d_dw_f32(ctx, pe.conv2_w, x,
-                           /*s0=*/2, /*s1=*/2,
-                           /*p0=*/pe_p_op, /*p1=*/pe_p_op,
-                           /*d0=*/1, /*d1=*/1);
-    }
-    x                       = add_conv_bias(ctx, x, pe.conv2_b);
-    x                       = name_prefixed(x, name_prefix, "conv2");
-    const bool after_stride = policy.pre_encode_mask_after_stride;
-    if (after_stride) {
-        x = apply_valid_mask(x, valid_masks ? &valid_masks->mask_s2 : nullptr, "pre_encode.valid_mask.s2");
-    }
-
-    // conv3 (pointwise: channels -> channels, k=1 s=1 p=0)
-    x = policy.pre_encode_f32_pointwise ?
-            conv_2d_f32(ctx, pe.conv3_w, x, /*s0=*/1, /*s1=*/1, /*p0=*/0, /*p1=*/0, /*d0=*/1, /*d1=*/1) :
-            ggml_conv_2d(ctx, pe.conv3_w, x,
-                         /*s0=*/1, /*s1=*/1,
-                         /*p0=*/0, /*p1=*/0,
-                         /*d0=*/1, /*d1=*/1);
-    x = add_conv_bias(ctx, x, pe.conv3_b);
-    x = name_prefixed(x, name_prefix, "conv3");
-    x = ggml_relu(ctx, x);
-    x = name_prefixed(x, name_prefix, "relu3");
-    if (!after_stride) {
+    if (pe.striding) {
+        // NeMo subsampling="striding": one more full 3x3 stride-2 conv
+        // (C->C) + ReLU, giving 4x. Causal variants don't use this stem.
+        assert(!causal_pe);
+        x = pe.conv2_w->type == GGML_TYPE_F32 ?
+                conv_2d_f32(ctx, pe.conv2_w, x, /*s0=*/2, /*s1=*/2, /*p0=*/pe_p_op, /*p1=*/pe_p_op, /*d0=*/1, /*d1=*/1) :
+                ggml_conv_2d(ctx, pe.conv2_w, x,
+                             /*s0=*/2, /*s1=*/2,
+                             /*p0=*/pe_p_op, /*p1=*/pe_p_op,
+                             /*d0=*/1, /*d1=*/1);
+        x = add_conv_bias(ctx, x, pe.conv2_b);
+        x = name_prefixed(x, name_prefix, "conv2");
+        x = ggml_relu(ctx, x);
+        x = name_prefixed(x, name_prefix, "relu2");
         x = apply_valid_mask(x, valid_masks ? &valid_masks->mask_s2 : nullptr, "pre_encode.valid_mask.s2");
     } else {
-        x = apply_valid_mask(x, valid_masks ? &valid_masks->mask_s2_extent : nullptr, "pre_encode.extent_mask.s2");
-    }
-    x = zero_causal_tail(x);
-
-    // conv5 (depthwise) -> conv6 (pointwise) -> ReLU
-    if (policy.direct_dw_in_pre_encode) {
-        x = ggml_conv_2d_dw_direct(ctx, dw_kernel_for_direct(ctx, pe.conv5_w), x,
-                                   /*s0=*/2, /*s1=*/2,
-                                   /*p0=*/pe_p_op, /*p1=*/pe_p_op,
-                                   /*d0=*/1, /*d1=*/1);
-    } else {
-        x = conv_2d_dw_f32(ctx, pe.conv5_w, x,
-                           /*s0=*/2, /*s1=*/2,
-                           /*p0=*/pe_p_op, /*p1=*/pe_p_op,
-                           /*d0=*/1, /*d1=*/1);
-    }
-    x = add_conv_bias(ctx, x, pe.conv5_b);
-    x = name_prefixed(x, name_prefix, "conv5");
-    if (after_stride) {
-        x = apply_valid_mask(x, valid_masks ? &valid_masks->mask_s3 : nullptr, "pre_encode.valid_mask.s3");
-    }
-
-    x = policy.pre_encode_f32_pointwise ?
-            conv_2d_f32(ctx, pe.conv6_w, x, /*s0=*/1, /*s1=*/1, /*p0=*/0, /*p1=*/0, /*d0=*/1, /*d1=*/1) :
-            ggml_conv_2d(ctx, pe.conv6_w, x,
-                         /*s0=*/1, /*s1=*/1,
-                         /*p0=*/0, /*p1=*/0,
-                         /*d0=*/1, /*d1=*/1);
-    x = add_conv_bias(ctx, x, pe.conv6_b);
-    x = name_prefixed(x, name_prefix, "conv6");
-    x = ggml_relu(ctx, x);
-    x = name_prefixed(x, name_prefix, "relu6");
-    if (!after_stride) {
-        x = apply_valid_mask(x, valid_masks ? &valid_masks->mask_s3 : nullptr, "pre_encode.valid_mask.s3");
-    } else {
-        x = apply_valid_mask(x, valid_masks ? &valid_masks->mask_s3_extent : nullptr, "pre_encode.extent_mask.s3");
-    }
-    // Causal: drop the spurious tail of the last stage as a view; the
-    // flatten's cont below materializes the exact [F', T_enc] extent.
-    if (causal_pe) {
-        want_w = want_w / 2 + 1;
-        want_h = want_h / 2 + 1;
-        assert(x->ne[0] >= want_w && x->ne[0] - want_w <= 1 && x->ne[1] >= want_h && x->ne[1] - want_h <= 1);
-        if (x->ne[0] != want_w || x->ne[1] != want_h) {
-            x = ggml_view_4d(ctx, x, want_w, want_h, x->ne[2], x->ne[3], x->nb[1], x->nb[2], x->nb[3], /*offset=*/0);
+        // conv2 (depthwise: channels -> channels, groups=channels, k=3 s=2).
+        // im2col path (conv_2d_dw_f32) when direct_dw_in_pre_encode is false.
+        if (policy.direct_dw_in_pre_encode) {
+            x = ggml_conv_2d_dw_direct(ctx, dw_kernel_for_direct(ctx, pe.conv2_w), x,
+                                       /*s0=*/2, /*s1=*/2,
+                                       /*p0=*/pe_p_op, /*p1=*/pe_p_op,
+                                       /*d0=*/1, /*d1=*/1);
+        } else {
+            x = conv_2d_dw_f32(ctx, pe.conv2_w, x,
+                               /*s0=*/2, /*s1=*/2,
+                               /*p0=*/pe_p_op, /*p1=*/pe_p_op,
+                               /*d0=*/1, /*d1=*/1);
         }
+        x                       = add_conv_bias(ctx, x, pe.conv2_b);
+        x                       = name_prefixed(x, name_prefix, "conv2");
+        const bool after_stride = policy.pre_encode_mask_after_stride;
+        if (after_stride) {
+            x = apply_valid_mask(x, valid_masks ? &valid_masks->mask_s2 : nullptr, "pre_encode.valid_mask.s2");
+        }
+
+        // conv3 (pointwise: channels -> channels, k=1 s=1 p=0)
+        x = policy.pre_encode_f32_pointwise ?
+                conv_2d_f32(ctx, pe.conv3_w, x, /*s0=*/1, /*s1=*/1, /*p0=*/0, /*p1=*/0, /*d0=*/1, /*d1=*/1) :
+                ggml_conv_2d(ctx, pe.conv3_w, x,
+                             /*s0=*/1, /*s1=*/1,
+                             /*p0=*/0, /*p1=*/0,
+                             /*d0=*/1, /*d1=*/1);
+        x = add_conv_bias(ctx, x, pe.conv3_b);
+        x = name_prefixed(x, name_prefix, "conv3");
+        x = ggml_relu(ctx, x);
+        x = name_prefixed(x, name_prefix, "relu3");
+        if (!after_stride) {
+            x = apply_valid_mask(x, valid_masks ? &valid_masks->mask_s2 : nullptr, "pre_encode.valid_mask.s2");
+        } else {
+            x = apply_valid_mask(x, valid_masks ? &valid_masks->mask_s2_extent : nullptr, "pre_encode.extent_mask.s2");
+        }
+        x = zero_causal_tail(x);
+
+        // conv5 (depthwise) -> conv6 (pointwise) -> ReLU
+        if (policy.direct_dw_in_pre_encode) {
+            x = ggml_conv_2d_dw_direct(ctx, dw_kernel_for_direct(ctx, pe.conv5_w), x,
+                                       /*s0=*/2, /*s1=*/2,
+                                       /*p0=*/pe_p_op, /*p1=*/pe_p_op,
+                                       /*d0=*/1, /*d1=*/1);
+        } else {
+            x = conv_2d_dw_f32(ctx, pe.conv5_w, x,
+                               /*s0=*/2, /*s1=*/2,
+                               /*p0=*/pe_p_op, /*p1=*/pe_p_op,
+                               /*d0=*/1, /*d1=*/1);
+        }
+        x = add_conv_bias(ctx, x, pe.conv5_b);
+        x = name_prefixed(x, name_prefix, "conv5");
+        if (after_stride) {
+            x = apply_valid_mask(x, valid_masks ? &valid_masks->mask_s3 : nullptr, "pre_encode.valid_mask.s3");
+        }
+
+        x = policy.pre_encode_f32_pointwise ?
+                conv_2d_f32(ctx, pe.conv6_w, x, /*s0=*/1, /*s1=*/1, /*p0=*/0, /*p1=*/0, /*d0=*/1, /*d1=*/1) :
+                ggml_conv_2d(ctx, pe.conv6_w, x,
+                             /*s0=*/1, /*s1=*/1,
+                             /*p0=*/0, /*p1=*/0,
+                             /*d0=*/1, /*d1=*/1);
+        x = add_conv_bias(ctx, x, pe.conv6_b);
+        x = name_prefixed(x, name_prefix, "conv6");
+        x = ggml_relu(ctx, x);
+        x = name_prefixed(x, name_prefix, "relu6");
+        if (!after_stride) {
+            x = apply_valid_mask(x, valid_masks ? &valid_masks->mask_s3 : nullptr, "pre_encode.valid_mask.s3");
+        } else {
+            x = apply_valid_mask(x, valid_masks ? &valid_masks->mask_s3_extent : nullptr, "pre_encode.extent_mask.s3");
+        }
+        // Causal: drop the spurious tail of the last stage as a view; the
+        // flatten's cont below materializes the exact [F', T_enc] extent.
+        if (causal_pe) {
+            want_w = want_w / 2 + 1;
+            want_h = want_h / 2 + 1;
+            assert(x->ne[0] >= want_w && x->ne[0] - want_w <= 1 && x->ne[1] >= want_h && x->ne[1] - want_h <= 1);
+            if (x->ne[0] != want_w || x->ne[1] != want_h) {
+                x = ggml_view_4d(ctx, x, want_w, want_h, x->ne[2], x->ne[3], x->nb[1], x->nb[2], x->nb[3], /*offset=*/0);
+            }
+        }
+
     }
 
     // At this point ne = [F'=16, T_enc, channels=256, 1] where
-    // T_enc = floor(T_mel / 8). Flatten (F', C) into one feature axis
+    // T_enc = floor(T_mel / 8) (F'=20, T_mel / 4 for striding). Flatten (F', C) into one feature axis
     // matching pre_encode_in = channels * (n_mels / subsampling_factor).
     // The reference uses flat index = c*F' + f' (C slow, F' fast), which in
     // ggml ne is: permute F' to axis 0, C to axis 1, then collapse 0 and 1:

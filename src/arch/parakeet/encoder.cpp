@@ -83,6 +83,7 @@ conf::PreEncodeView to_view(const ParakeetPreEncode & pe) {
     v.conv6_b = pe.conv6_b;
     v.out_w   = pe.out_w;
     v.out_b   = pe.out_b;
+    v.striding = (pe.conv2_w != nullptr && pe.conv3_w == nullptr);
     return v;
 }
 
@@ -351,9 +352,9 @@ EncoderBuild build_encoder_graph(ggml_context *                     ctx,
         return eb;
     }
 
-    // Only subsampling_factor=8 (every published variant) is implemented;
-    // a different factor would need a build_pre_encode rework.
-    if (hp.enc_subsampling_factor != 8) {
+    // dw_striding is implemented for 8x (every published Parakeet) and
+    // striding for 4x (plain Conformer-CTC checkpoints).
+    if (hp.enc_subsampling_factor != (hp.enc_pre_encode_striding ? 4 : 8)) {
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
                 "parakeet encoder: unsupported subsampling_factor=%d "
                 "(only 8 implemented)",

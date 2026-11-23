@@ -58,6 +58,10 @@ struct ParakeetHParams {
     int32_t enc_conv_kernel          = 0;  // depthwise conv kernel inside the Conformer block
     int32_t enc_subsampling_factor   = 0;  // total downsampling on the time axis
     int32_t enc_subsampling_channels = 0;  // intermediate channel count in pre_encode
+    // NeMo subsampling="striding" (plain Conformer): two full 3x3 stride-2
+    // convs (4x) instead of dw_striding's conv + 2 depthwise-separable pairs.
+    bool    enc_pre_encode_striding  = false;
+    int     enc_pre_encode_stages() const { return enc_pre_encode_striding ? 2 : 3; }
     int32_t enc_pos_emb_max_len      = 0;
     bool    enc_use_bias             = false;
     // NeMo's RelPositionalEncoding multiplies x by sqrt(d_model) when

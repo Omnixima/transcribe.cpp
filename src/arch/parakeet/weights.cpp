@@ -248,6 +248,14 @@ transcribe_status read_parakeet_hparams(const gguf_context * gguf, ParakeetHPara
 
     // Cache-aware streaming pre-encode constants. Optional, default 0
     // (non-streaming); the streaming paths gate on both > 0.
+    {
+        int32_t striding = 0;
+        if (auto st = read_optional_int32_kv(gguf, "stt.parakeet.encoder.pre_encode_striding", kFamilyTag, 0, striding);
+            st != TRANSCRIBE_OK) {
+            return st;
+        }
+        hp.enc_pre_encode_striding = striding != 0;
+    }
     if (auto st = read_optional_int32_kv(gguf, "stt.parakeet.encoder.streaming.pre_encode_cache_size", kFamilyTag, 0,
                                          hp.enc_stream_pre_encode_cache_size);
         st != TRANSCRIBE_OK) {
@@ -893,7 +901,7 @@ transcribe_status build_parakeet_weights(ggml_context *          ctx_meta,
         // (k-1) + (s-1) = 3 for causal.
         const int  total_pad = causal ? ((k - 1) + (s - 1)) : ((k - 1) / 2 + (k - 1) / 2);
         int        dim       = hp.fe_num_mels;
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < hp.enc_pre_encode_stages(); ++i) {
             dim = ((dim + total_pad - k) / s) + 1;
         }
         return static_cast<int64_t>(dim);
@@ -907,14 +915,20 @@ transcribe_status build_parakeet_weights(ggml_context *          ctx_meta,
     // 1×1 pointwise convs collapse to [1, 1, in, out].
     GET_CONV(weights.pre_encode.conv0_w, "enc.pre_encode.conv.0.weight", 3, 3, 1, channels);
     GET_F32(weights.pre_encode.conv0_b, "enc.pre_encode.conv.0.bias", channels);
-    GET_CONV(weights.pre_encode.conv2_w, "enc.pre_encode.conv.2.weight", 3, 3, 1, channels);
-    GET_F32(weights.pre_encode.conv2_b, "enc.pre_encode.conv.2.bias", channels);
-    GET_CONV(weights.pre_encode.conv3_w, "enc.pre_encode.conv.3.weight", 1, 1, channels, channels);
-    GET_F32(weights.pre_encode.conv3_b, "enc.pre_encode.conv.3.bias", channels);
-    GET_CONV(weights.pre_encode.conv5_w, "enc.pre_encode.conv.5.weight", 3, 3, 1, channels);
-    GET_F32(weights.pre_encode.conv5_b, "enc.pre_encode.conv.5.bias", channels);
-    GET_CONV(weights.pre_encode.conv6_w, "enc.pre_encode.conv.6.weight", 1, 1, channels, channels);
-    GET_F32(weights.pre_encode.conv6_b, "enc.pre_encode.conv.6.bias", channels);
+    if (hp.enc_pre_encode_striding) {
+        // striding: conv.2 is a full channels->channels 3x3 conv; no 3/5/6.
+        GET_CONV(weights.pre_encode.conv2_w, "enc.pre_encode.conv.2.weight", 3, 3, channels, channels);
+        GET_F32(weights.pre_encode.conv2_b, "enc.pre_encode.conv.2.bias", channels);
+    } else {
+        GET_CONV(weights.pre_encode.conv2_w, "enc.pre_encode.conv.2.weight", 3, 3, 1, channels);
+        GET_F32(weights.pre_encode.conv2_b, "enc.pre_encode.conv.2.bias", channels);
+        GET_CONV(weights.pre_encode.conv3_w, "enc.pre_encode.conv.3.weight", 1, 1, channels, channels);
+        GET_F32(weights.pre_encode.conv3_b, "enc.pre_encode.conv.3.bias", channels);
+        GET_CONV(weights.pre_encode.conv5_w, "enc.pre_encode.conv.5.weight", 3, 3, 1, channels);
+        GET_F32(weights.pre_encode.conv5_b, "enc.pre_encode.conv.5.bias", channels);
+        GET_CONV(weights.pre_encode.conv6_w, "enc.pre_encode.conv.6.weight", 1, 1, channels, channels);
+        GET_F32(weights.pre_encode.conv6_b, "enc.pre_encode.conv.6.bias", channels);
+    }
     GET_LIN(weights.pre_encode.out_w, "enc.pre_encode.out.weight", pre_encode_in, d_model);
     GET_F32(weights.pre_encode.out_b, "enc.pre_encode.out.bias", d_model);
 
